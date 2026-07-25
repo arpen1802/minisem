@@ -1,0 +1,132 @@
+version: 1
+name: retail
+
+# The base entity every query starts from. Join paths are discovered outward
+# from here, so this should be your primary fact table.
+base_entity: orders
+
+entities:
+
+  orders:
+    table: orders
+    alias: o
+    primary_key: id
+    # Row-level security: the compiler injects `o.tenant_id = ?` on every query
+    # using the value from the session context. Clients cannot opt out.
+    tenant_column: tenant_id
+    joins:
+      customers: { type: many_to_one, sql_on: "o.customer_id = c.id" }
+      line_items: { type: one_to_many, sql_on: "li.order_id = o.id" }
+    dimensions:
+      ordered_at:
+        type: time
+        sql: o.ordered_at
+        granularities: [day, week, month, year]
+        description: When the order was placed.
+      status:
+        type: categorical
+        sql: o.status
+        description: One of pending, completed, refunded.
+      channel:
+        type: categorical
+        sql: o.channel
+    measures:
+      order_amount:
+        agg: sum
+        sql: o.amount
+      order_id_count:
+        agg: count_distinct
+        sql: o.id
+
+  customers:
+    table: customers
+    alias: c
+    primary_key: id
+    tenant_column: tenant_id
+    dimensions:
+      region:
+        type: categorical
+        sql: c.region
+      plan:
+        type: categorical
+        sql: c.plan
+      customer_name:
+        type: categorical
+        sql: c.name
+    measures:
+      customer_id_count:
+        agg: count_distinct
+        sql: c.id
+
+  line_items:
+    table: line_items
+    alias: li
+    primary_key: id
+    joins:
+      products: { type: many_to_one, sql_on: "li.product_id = p.id" }
+    measures:
+      quantity_sum:
+        agg: sum
+        sql: li.quantity
+      line_amount:
+        agg: sum
+        sql: li.quantity * li.unit_price
+
+  products:
+    table: products
+    alias: p
+    primary_key: id
+    dimensions:
+      category:
+        type: categorical
+        sql: p.category
+      product_name:
+        type: categorical
+        sql: p.name
+
+# Metrics are the governed public API. Consumers reference these names only.
+metrics:
+
+  revenue:
+    description: Gross value of all orders, regardless of status.
+    measure: orders.order_amount
+    format: currency
+
+  completed_revenue:
+    description: Order value counting completed orders only. The canonical
+      revenue number for finance reporting.
+    measure: orders.order_amount
+    filter: "o.status = 'completed'"
+    format: currency
+
+  order_count:
+    description: Number of distinct orders.
+    measure: orders.order_id_count
+    format: integer
+
+  customer_count:
+    description: Number of distinct customers who placed an order.
+    measure: customers.customer_id_count
+    format: integer
+
+  units_sold:
+    description: Total quantity of items sold across all line items.
+    measure: line_items.quantity_sum
+    format: integer
+
+  product_revenue:
+    description: Revenue attributed to individual products. Use this instead of
+      `revenue` when slicing by product or category.
+    measure: line_items.line_amount
+    format: currency
+
+  aov:
+    description: Average order value — revenue divided by order count.
+    ratio: { numerator: revenue, denominator: order_count }
+    format: currency
+
+  units_per_order:
+    description: Average number of units per order. Spans two grains
+      (line_items and orders), so the compiler aggregates each separately.
+    ratio: { numerator: units_sold, denominator: order_count }
+    format: decimal
